@@ -4,7 +4,7 @@
 
 *Includes Bhoonidhi, Copernicus, USGS, AWS Open Data, Microsoft Planetary Computer, and NASA Earthdata workflows.*
 
-![App screenshot](docs/screenshot.png)
+![Start page of the Earth Imagery Toolkit](docs/screenshot-start.jpg)
 
 ▶ **[See the Lake 3D & GLOF viewer in action](#lake-3d)**
 

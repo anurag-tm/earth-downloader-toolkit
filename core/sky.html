@@ -15,10 +15,14 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
    additive glow) packed in a dome over and around the Earth, densest just above the limb, with warm and blue
    glowing stars and a bright flare on the top of the Earth. The pointer moves through the stars like a hand
    through water (they part unevenly and drift back); a click sends a ripple. Everything is drawn here. */
-(() => {
+function SKY(env) {          // env: {canvases: [bg, gl, sky], dims: [W, H, dpr], still, q (star share), ss (planet supersampling)}
 const BLUE = [2, 133, 255];
-const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const BG = document.getElementById('bg'), GL = document.getElementById('gl'), cv = document.getElementById('sky');
+const still = env.still;
+const [BG, GL, cv] = env.canvases;
+const raf = typeof requestAnimationFrame === 'function' ? f => requestAnimationFrame(f) : f => setTimeout(() => f(performance.now()), 16);
+const mk = (w, h) => { if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(w, h);
+  const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+let Q = env.q || 1, stopped = false, planetTimer = 0;
 const bx = BG.getContext('2d'), x = cv.getContext('2d');
 const easeOut = t => 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 3);          // ~cubic-bezier(.22,1,.36,1)
 const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
@@ -30,16 +34,12 @@ let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 214748364
 let mx = 0.5, my = 0.4, tx = 0.5, ty = 0.4, px = 0, py = 0, gx = 0, gy = 0, seen = 0, inside = false;
 let pvx = 0, pvy = 0, lastMove = 0;
 const RIPPLES = [], RV = 560, RL = 2.8;                // ripple speed (px/s) and life (s)
-const move = e => { const v = e.view || window, t = performance.now();
-  if (inside) { const d = Math.max(8, t - lastMove) / 1000; pvx = 0.6 * pvx + 0.4 * (e.clientX - px) / d; pvy = 0.6 * pvy + 0.4 * (e.clientY - py) / d; }
-  tx = e.clientX / v.innerWidth; ty = e.clientY / v.innerHeight; px = e.clientX; py = e.clientY; lastMove = t;
+const move = (cx, cy, vw, vh) => { const t = performance.now();
+  if (inside) { const d = Math.max(8, t - lastMove) / 1000; pvx = 0.6 * pvx + 0.4 * (cx - px) / d; pvy = 0.6 * pvy + 0.4 * (cy - py) / d; }
+  tx = cx / (vw || W || 1); ty = cy / (vh || H || 1); px = cx; py = cy; lastMove = t;
   if (!seen) { gx = px; gy = py; } seen = 1; inside = true; };
-const down = e => { if (!still) { RIPPLES.push({x: e.clientX, y: e.clientY, t: 0}); if (RIPPLES.length > 5) RIPPLES.shift(); } };
-let host = window;
-try { if (parent !== window && parent.document) host = parent; } catch (e) { /* not same origin: own events only */ }
-host.document.addEventListener('mousemove', move, {passive: true});
-host.document.addEventListener('mousedown', down, {passive: true});
-host.document.documentElement.addEventListener('mouseleave', () => { inside = false; pvx = pvy = 0; });
+const down = (cx, cy) => { if (!still) { RIPPLES.push({x: cx, y: cy, t: 0}); if (RIPPLES.length > 5) RIPPLES.shift(); } };
+const leave = () => { inside = false; pvx = pvy = 0; };
 
 // ---------------------------------------------------------------- the Earth (as before)
 const earth = (ox, oy) => { const R = Math.max(W, H) * 0.9; return {R, cx: W * 0.78 - ox * 28, cy: H + R * 0.82 - oy * 20}; };
@@ -50,7 +50,7 @@ const gl = GL.getContext('webgl', {premultipliedAlpha: true, alpha: true, antial
 let VISD, N = 0, KIND, ANG, HGT, SA, CA, SX, SY, DEPTH, SZ, COL, TW, OX, OY, VX, VY, POS, VIS, MOB;
 function build() {
   const area = clamp((W * H) / (1440 * 900), 0.35, 2.2);
-  const nDome = Math.round((gl ? 26000 : 6000) * area), nFar = Math.round(2600 * area), nGD = Math.round(70 * area), nGF = Math.round(35 * area);
+  const nDome = Math.round((gl ? 26000 : 6000) * area * Q), nFar = Math.round(2600 * area * Q), nGD = Math.round(70 * area), nGF = Math.round(35 * area);
   N = nDome + nFar + nGD + nGF;
   KIND = new Uint8Array(N); ANG = new Float32Array(N); HGT = new Float32Array(N); SA = new Float32Array(N); CA = new Float32Array(N); SX = new Float32Array(N); SY = new Float32Array(N);
   DEPTH = new Float32Array(N); SZ = new Float32Array(N); COL = new Float32Array(N * 3); TW = new Float32Array(N * 3);
@@ -100,12 +100,13 @@ if (gl) {
   for (const k of ['uRes', 'uTime', 'uDpr']) loc[k] = gl.getUniformLocation(prog, k);
   gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE);
 }
-function size() {
-  dpr = Math.min(devicePixelRatio || 1, 2); W = innerWidth; H = innerHeight;
+function size(w, h, d) {
+  dpr = Math.min(d || 1, 2); W = Math.max(1, w); H = Math.max(1, h);
   for (const c of [BG, GL, cv]) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
   bx.setTransform(dpr, 0, 0, dpr, 0, 0); x.setTransform(dpr, 0, 0, dpr, 0, 0);
   if (gl) gl.viewport(0, 0, GL.width, GL.height);
-  build(); buildPlanets();
+  build();
+  clearTimeout(planetTimer); planetTimer = setTimeout(buildPlanets, 60);     // planets a moment later: the stars show at once
 }
 
 // ---------- rockets: line art, white outline on black, blue exhaust (as before)
@@ -218,8 +219,8 @@ const RINGS = [[1.24, 1.52, 0.16], [1.52, 1.95, 0.88], [1.95, 2.02, 0.07], [2.02
 function ringAlpha(rho) { let a = 0; for (const [r0, r1, al] of RINGS) a += al * sstep(r0 - 0.015, r0 + 0.015, rho) * (1 - sstep(r1 - 0.015, r1 + 0.015, rho));
   return a * (0.9 + 0.1 * Math.sin(rho * 16)); }
 function paintPlanet(pl, Lsc) {                            // Lsc: light direction on screen (x right, y down, z to the viewer)
-  const SS = 3, ext = pl.kind === 'saturn' ? 2.35 : 1.0, Rp = pl.r * dpr * SS, half = Math.ceil(Rp * ext) + 2, S2 = half * 2;   // painted 3x larger, drawn smaller: smooth edges
-  const c = document.createElement('canvas'); c.width = c.height = S2; const ctx = c.getContext('2d'), img = ctx.createImageData(S2, S2), D = img.data;
+  const SS = env.ss || 3, ext = pl.kind === 'saturn' ? 2.35 : 1.0, Rp = pl.r * dpr * SS, half = Math.ceil(Rp * ext) + 2, S2 = half * 2;   // painted 3x larger, drawn smaller: smooth edges
+  const c = mk(S2, S2); const ctx = c.getContext('2d'), img = ctx.createImageData(S2, S2), D = img.data;
   const ct = Math.cos(pl.tilt), st = Math.sin(pl.tilt), sinB = 0.36, cosB = Math.sqrt(1 - sinB * sinB);
   const L = [Lsc[0] * ct + Lsc[1] * st, -Lsc[0] * st + Lsc[1] * ct, Lsc[2]];    // light in the planet's own (untilted) frame
   for (let j = 0; j < S2; j++) for (let i = 0; i < S2; i++) {
@@ -279,8 +280,21 @@ function drawPlanets(ox, oy) {
 const METEORS = []; let nextMeteor = 0.8;                     // shooting stars
 
 let last = performance.now(), T = 0;
+const DTS = []; let winT = 0, nWin = 0, every = 1, tick = 0;
 function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000); last = now; T += dt;
+  if (stopped) return;
+  if (every > 1 && ++tick % every) { raf(frame); return; }    // a slow computer: half the frames
+  const ms = now - last;
+  if (ms > 0 && ms < 400) { DTS.push(ms); winT += ms; }
+  if (winT > 1000) {                                         // once a second: is the computer keeping up?
+    const med = DTS.sort((a, b) => a - b)[DTS.length >> 1]; DTS.length = 0; winT = 0;
+    if (++nWin > 1 && med > 26 * every) {                    // (the first second, with the start-up work, is not judged)
+      if (Q > 0.3) { Q = Math.max(0.3, Q * 0.6); build(); }   // slow: fewer stars
+      else if (env.page) stopped = true;                     // on the page's own thread and still slow: a still sky, a quick page
+      else if (every === 1) every = 2;                       // in the worker and still slow: 30 frames a second
+    }
+  }
+  const dt = Math.min(0.05, ms / 1000); last = now; T += dt;
   const k = 1 - Math.exp(-dt * 4);                           // smooth, quick-settling follow
   mx += (tx - mx) * k; my += (ty - my) * k; gx += (px - gx) * k; gy += (py - gy) * k;
   const ox = mx - 0.5, oy = my - 0.5;
@@ -344,7 +358,8 @@ function frame(now) {
   }
   for (const rp of RIPPLES) {                               // two bright rings and a flash where the click was
     const f = 1 - rp.t / RL;
-    for (const [lag, al, lw] of [[0, 0.385, 1.3]]) {           // one ring, 70 % of the earlier strength const r = (rp.t - lag) * RV; if (r <= 0) continue;
+    for (const [lag, al, lw] of [[0, 0.385, 1.3]]) {           // one ring, 70 % of the earlier strength
+      const r = (rp.t - lag) * RV; if (r <= 0) continue;
       const g2 = x.createRadialGradient(rp.x, rp.y, Math.max(0, r - 26), rp.x, rp.y, r + 6);
       g2.addColorStop(0, 'rgba(120,190,255,0)'); g2.addColorStop(0.8, `rgba(120,190,255,${0.11 * al * f})`); g2.addColorStop(1, 'rgba(120,190,255,0)');
       x.fillStyle = g2; x.beginPath(); x.arc(rp.x, rp.y, r + 6, 0, 6.2832); x.fill();
@@ -399,10 +414,68 @@ function frame(now) {
       if (r.x < -150 || r.x > W + 150 || r.y < -150 || r.y > H + 150) ROCKETS.splice(i, 1);
     }
   }
-  requestAnimationFrame(frame);
+  raf(frame);
 }
-size(); addEventListener('resize', size);
-requestAnimationFrame(frame);
+size(...env.dims);
+raf(frame);
+return {msg(m) {
+  if (m.type === 'move') move(m.x, m.y, m.vw, m.vh);
+  else if (m.type === 'down') down(m.x, m.y);
+  else if (m.type === 'leave') leave();
+  else if (m.type === 'size') size(...m.dims);
+  else if (m.type === 'stop') { stopped = true; clearTimeout(planetTimer); }
+}};
+}
+
+function skyWorker() {          // runs inside the worker: the page's own thread stays free for clicks and typing
+  let api = null;
+  self.onmessage = e => { const m = e.data;
+    if (m.type === 'init') api = SKY({canvases: m.canvases, dims: m.dims, still: m.still, q: 1, ss: 3});
+    else if (api) api.msg(m);
+    if (m.type === 'stop') self.close(); };
+}
+
+(() => {
+  const cvs = ['bg', 'gl', 'sky'].map(id => document.getElementById(id));
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const dims = () => [innerWidth, innerHeight, devicePixelRatio || 1];
+  let send = null, worker = null;
+  if (typeof OffscreenCanvas !== 'undefined' && cvs.every(c => c.transferControlToOffscreen) && typeof Worker !== 'undefined') {
+    try {
+      const src = SKY.toString() + '\n' + skyWorker.toString() + '\nskyWorker();';
+      worker = new Worker(URL.createObjectURL(new Blob([src], {type: 'text/javascript'})));
+      const off = cvs.map(c => c.transferControlToOffscreen());
+      worker.postMessage({type: 'init', canvases: off, dims: dims(), still}, off);
+      send = m => worker.postMessage(m);
+      worker.onerror = e => console.error('sky worker: ' + e.message);
+    } catch (e) { if (worker) worker.terminate(); worker = null; }
+  }
+  if (!worker) { const api = SKY({canvases: cvs, dims: dims(), still, q: 0.5, ss: 2, page: true}); send = m => api.msg(m); }   // older browsers: on the page, lighter
+  document.documentElement.dataset.sky = worker ? 'worker' : 'page';
+
+  // pointer, read from the app page around this frame (same origin); this frame itself takes no clicks
+  let host = window;
+  try { if (parent !== window && parent.document) host = parent; } catch (e) { /* not same origin: own events only */ }
+  const gone = () => { try { return host !== window && (!window.frameElement || !window.frameElement.isConnected); } catch (e) { return true; } };
+  const onMove = e => { if (gone()) return stop(); const v = e.view || host; send({type: 'move', x: e.clientX, y: e.clientY, vw: v.innerWidth, vh: v.innerHeight}); };
+  const onDown = e => { if (gone()) return stop(); send({type: 'down', x: e.clientX, y: e.clientY}); };
+  const onLeave = () => send({type: 'leave'});
+  host.document.addEventListener('mousemove', onMove, {passive: true});
+  host.document.addEventListener('mousedown', onDown, {passive: true});
+  host.document.documentElement.addEventListener('mouseleave', onLeave);
+  let rt = 0;
+  const onResize = () => { clearTimeout(rt); rt = setTimeout(() => send({type: 'size', dims: dims()}), 150); };   // rebuild once, after the resize
+  addEventListener('resize', onResize);
+  let stopped = false;
+  function stop() {               // the start page was left: no listeners or work left behind on the app page
+    if (stopped) return; stopped = true;
+    try { host.document.removeEventListener('mousemove', onMove); host.document.removeEventListener('mousedown', onDown);
+      host.document.documentElement.removeEventListener('mouseleave', onLeave); } catch (e) { /* page already gone */ }
+    removeEventListener('resize', onResize); clearTimeout(rt);
+    try { send({type: 'stop'}); } catch (e) { /* worker already gone */ }
+    if (worker) worker.terminate();
+  }
+  addEventListener('pagehide', stop);
 })();
 </script>
 </body></html>
