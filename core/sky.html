@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+</style></head>
+<body>
+<canvas id="bg" aria-hidden="true"></canvas>
+<canvas id="gl" aria-hidden="true"></canvas>
+<canvas id="sky" aria-hidden="true"></canvas>
+<script>
+/* Start-page sky. The Earth is the same as before: a black disc low on the right with a thin white rim,
+   a blue atmosphere glow and line-art satellites; rockets lift off its limb and shooting stars cross the sky.
+   The stars are drawn in the style of the reference: tens of thousands of glowing blue-white points (WebGL,
+   additive glow) packed in a dome over and around the Earth, densest just above the limb, with warm and blue
+   glowing stars and a bright flare on the top of the Earth. The pointer moves through the stars like a hand
+   through water (they part unevenly and drift back); a click sends a ripple. Everything is drawn here. */
+(() => {
+const BLUE = [2, 133, 255];
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const BG = document.getElementById('bg'), GL = document.getElementById('gl'), cv = document.getElementById('sky');
+const bx = BG.getContext('2d'), x = cv.getContext('2d');
+const easeOut = t => 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 3);          // ~cubic-bezier(.22,1,.36,1)
+const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+let W = 0, H = 0, dpr = 1;
+let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+// pointer, read from the app page around this frame (same origin), smoothed
+let mx = 0.5, my = 0.4, tx = 0.5, ty = 0.4, px = 0, py = 0, gx = 0, gy = 0, seen = 0, inside = false;
+let pvx = 0, pvy = 0, lastMove = 0;
+const RIPPLES = [], RV = 560, RL = 2.8;                // ripple speed (px/s) and life (s)
+const move = e => { const v = e.view || window, t = performance.now();
+  if (inside) { const d = Math.max(8, t - lastMove) / 1000; pvx = 0.6 * pvx + 0.4 * (e.clientX - px) / d; pvy = 0.6 * pvy + 0.4 * (e.clientY - py) / d; }
+  tx = e.clientX / v.innerWidth; ty = e.clientY / v.innerHeight; px = e.clientX; py = e.clientY; lastMove = t;
+  if (!seen) { gx = px; gy = py; } seen = 1; inside = true; };
+const down = e => { if (!still) { RIPPLES.push({x: e.clientX, y: e.clientY, t: 0}); if (RIPPLES.length > 5) RIPPLES.shift(); } };
+let host = window;
+try { if (parent !== window && parent.document) host = parent; } catch (e) { /* not same origin: own events only */ }
+host.document.addEventListener('mousemove', move, {passive: true});
+host.document.addEventListener('mousedown', down, {passive: true});
+host.document.documentElement.addEventListener('mouseleave', () => { inside = false; pvx = pvy = 0; });
+
+// ---------------------------------------------------------------- the Earth (as before)
+const earth = (ox, oy) => { const R = Math.max(W, H) * 0.9; return {R, cx: W * 0.78 - ox * 28, cy: H + R * 0.82 - oy * 20}; };
+
+// ---------------------------------------------------------------- stars: glowing points in a dome over the Earth
+// KIND 0 = dome star (angle, height above the limb), 1 = far star (screen position), 2 = glowing dome star, 3 = glowing far star
+const gl = GL.getContext('webgl', {premultipliedAlpha: true, alpha: true, antialias: false});
+let VISD, N = 0, KIND, ANG, HGT, SA, CA, SX, SY, DEPTH, SZ, COL, TW, OX, OY, VX, VY, POS, VIS, MOB;
+function build() {
+  const area = clamp((W * H) / (1440 * 900), 0.35, 2.2);
+  const nDome = Math.round((gl ? 26000 : 6000) * area), nFar = Math.round(2600 * area), nGD = Math.round(70 * area), nGF = Math.round(35 * area);
+  N = nDome + nFar + nGD + nGF;
+  KIND = new Uint8Array(N); ANG = new Float32Array(N); HGT = new Float32Array(N); SA = new Float32Array(N); CA = new Float32Array(N); SX = new Float32Array(N); SY = new Float32Array(N);
+  DEPTH = new Float32Array(N); SZ = new Float32Array(N); COL = new Float32Array(N * 3); TW = new Float32Array(N * 3);
+  OX = new Float32Array(N); OY = new Float32Array(N); VX = new Float32Array(N); VY = new Float32Array(N);
+  POS = new Float32Array(N * 2); VIS = new Float32Array(N); MOB = new Float32Array(N); VISD = new Float32Array(N).fill(1);
+  let i = 0;
+  const put = (kind, c, s, al, depth) => { KIND[i] = kind; COL[i * 3] = c[0]; COL[i * 3 + 1] = c[1]; COL[i * 3 + 2] = c[2]; SZ[i] = s;
+    TW[i * 3] = rnd() * 6.283; TW[i * 3 + 1] = 0.4 + rnd() * 1.8; TW[i * 3 + 2] = al; MOB[i] = 0.35 + 1.3 * rnd() ** 1.5;
+    DEPTH[i] = depth === undefined ? rnd() : depth; i++; };
+  const shell = () => rnd() < 0.4 ? Math.min(0.5, 0.004 + -Math.log(1 - rnd() * 0.999) * 0.07)   // height above the limb, in Earth radii:
+    : 0.02 + rnd() ** 1.15 * 0.95;                                                                // some hug the limb, most fill the sky above
+  for (let k = 0; k < nDome; k++) {
+    const k2 = rnd(), big = rnd() < 0.08;
+    const c = k2 < 0.55 ? [0.55, 0.78, 1.0] : k2 < 0.85 ? [0.82, 0.9, 1.0] : k2 < 0.97 ? [0.38, 0.62, 1.0] : [1.0, 0.82, 0.62];
+    ANG[i] = (rnd() * 2 - 1) * 0.95; HGT[i] = shell();
+    put(0, c, big ? 7.5 + rnd() * 4.0 : 3.8 + rnd() ** 2 * 3.6, big ? 0.95 : 0.5 + rnd() * 0.45);
+  }
+  for (let k = 0; k < nFar; k++) { const z = rnd() ** 2; SX[i] = rnd(); SY[i] = rnd();
+    put(1, rnd() < 0.1 ? [1.0, 0.85, 0.7] : [0.8, 0.88, 1.0], 3.2 + z * 3.4, 0.35 + 0.6 * z, z); }
+  for (let k = 0; k < nGD; k++) { const warm = rnd() < 0.7; ANG[i] = (rnd() * 2 - 1) * 0.9; HGT[i] = 0.01 + rnd() ** 1.2 * 0.8;
+    put(2, warm ? [1.0, 0.78, 0.58] : [0.62, 0.82, 1.0], 14 + rnd() * 12, 0.75 + 0.25 * rnd()); }
+  for (let k = 0; k < nGF; k++) { const warm = rnd() < 0.7; SX[i] = rnd(); SY[i] = rnd() * 0.85;
+    put(3, warm ? [1.0, 0.8, 0.62] : [0.62, 0.82, 1.0], 11 + rnd() * 9, 0.6 + 0.3 * rnd(), 0.6); }
+  for (let j = 0; j < N; j++) { SA[j] = Math.sin(ANG[j]) * (1 + HGT[j]); CA[j] = Math.cos(ANG[j]) * (1 + HGT[j]);   // fixed: work them out once
+    if (KIND[j] === 0) VISD[j] = 0.72 + 0.28 * Math.exp(-HGT[j] / 0.08); }
+  if (gl) {
+    const up = (b, d, how) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, d, how); };
+    up(bufS, SZ, gl.STATIC_DRAW); up(bufC, COL, gl.STATIC_DRAW); up(bufT, TW, gl.STATIC_DRAW);
+    up(bufP, POS.byteLength, gl.DYNAMIC_DRAW); up(bufV, VIS.byteLength, gl.DYNAMIC_DRAW);
+  }
+}
+let bufP, bufS, bufC, bufT, bufV; const loc = {};
+if (gl) {
+  const vs = `attribute vec2 aP; attribute float aS; attribute vec3 aC; attribute vec3 aT; attribute float aV;
+    uniform vec2 uRes; uniform float uTime, uDpr; varying vec3 vC; varying float vA;
+    void main() { vec2 c = aP / uRes * 2.0 - 1.0; gl_Position = vec4(c.x, -c.y, 0.0, 1.0);
+      float tw = 0.74 + 0.26 * sin(uTime * aT.y + aT.x);
+      vA = aT.z * tw * aV; vC = aC; gl_PointSize = aV > 0.0 ? aS * uDpr * (0.9 + 0.1 * tw) : 0.0; }`;
+  const fs = `precision mediump float; varying vec3 vC; varying float vA;
+    void main() { vec2 p = gl_PointCoord * 2.0 - 1.0; float r2 = dot(p, p); if (r2 > 1.0) discard;
+      float i = (exp(-r2 * 5.5) + 0.22 * exp(-r2 * 1.6)) * vA; gl_FragColor = vec4(vC * i, i); }`;
+  const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); return o; };
+  const prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(prog); gl.useProgram(prog);
+  [bufP, bufS, bufC, bufT, bufV] = [0, 0, 0, 0, 0].map(() => gl.createBuffer());
+  for (const k of ['aP', 'aS', 'aC', 'aT', 'aV']) loc[k] = gl.getAttribLocation(prog, k);
+  for (const k of ['uRes', 'uTime', 'uDpr']) loc[k] = gl.getUniformLocation(prog, k);
+  gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE);
+}
+function size() {
+  dpr = Math.min(devicePixelRatio || 1, 2); W = innerWidth; H = innerHeight;
+  for (const c of [BG, GL, cv]) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+  bx.setTransform(dpr, 0, 0, dpr, 0, 0); x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (gl) gl.viewport(0, 0, GL.width, GL.height);
+  build(); buildPlanets();
+}
+
+// ---------- rockets: line art, white outline on black, blue exhaust (as before)
+const ROCKETS = []; let nextRocket = 1.2;
+function launch(cx, cy, R) {          // lift off from the Earth's limb on the right, climb away to the top right
+  const px0 = W * (0.66 + rnd() * 0.26), py0 = cy - Math.sqrt(Math.max(0, R * R - (px0 - cx) ** 2));
+  if (!(py0 > 40 && py0 < H + 40)) return;
+  ROCKETS.push({x: px0, y: py0 + 6, v: 55 + rnd() * 45, ang: -Math.PI / 2 + 0.25 + rnd() * 0.45, turn: 0.03 + rnd() * 0.05,
+    s: 1.7 + rnd() * 0.6, t: 0, trail: []});
+}
+function drawRocket(r) {
+  for (let i = 1; i < r.trail.length; i++) {                 // trail: one thin line, blue fading to nothing
+    const k = i / r.trail.length, a = r.trail[i - 1], b = r.trail[i];
+    x.strokeStyle = rgba(i > r.trail.length * 0.75 ? [255, 255, 255] : BLUE, 0.5 * k * k); x.lineWidth = 0.6 + 1.4 * k;
+    x.beginPath(); x.moveTo(a[0], a[1]); x.lineTo(b[0], b[1]); x.stroke();
+  }
+  x.save(); x.translate(r.x, r.y); x.rotate(r.ang); x.scale(r.s, r.s);
+  const fl = 9 + Math.random() * 6;                          // exhaust: blue glow with a white core
+  let g = x.createRadialGradient(-13, 0, 0, -13, 0, 10 + fl);
+  g.addColorStop(0, rgba(BLUE, 0.55)); g.addColorStop(1, rgba(BLUE, 0)); x.fillStyle = g;
+  x.beginPath(); x.arc(-13, 0, 10 + fl, 0, 6.283); x.fill();
+  g = x.createLinearGradient(-13 - fl, 0, -11, 0); g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(1, 'rgba(255,255,255,.95)');
+  x.fillStyle = g; x.beginPath(); x.moveTo(-11, -3); x.quadraticCurveTo(-14 - fl, 0, -11, 3); x.closePath(); x.fill();
+  x.lineJoin = 'round'; x.lineWidth = 1.25; x.strokeStyle = '#ffffff'; x.fillStyle = '#0d0d0d';
+  x.beginPath(); x.moveTo(-11, -5.5); x.lineTo(9, -5.5); x.quadraticCurveTo(22, -4.5, 27, 0); x.quadraticCurveTo(22, 4.5, 9, 5.5); x.lineTo(-11, 5.5); x.closePath(); x.fill(); x.stroke();
+  for (const sgn of [-1, 1]) { x.beginPath(); x.moveTo(-6, 5.5 * sgn); x.lineTo(-15, 12 * sgn); x.lineTo(-11, 5.5 * sgn); x.stroke(); }
+  x.strokeStyle = rgba(BLUE, 1); x.lineWidth = 1.4; x.beginPath(); x.arc(8, 0, 2.6, 0, 6.283); x.stroke();      // window
+  x.strokeStyle = 'rgba(255,255,255,.45)'; x.lineWidth = 0.8; x.beginPath(); x.moveTo(-3, -5.5); x.lineTo(-3, 5.5); x.stroke();
+  x.restore();
+}
+
+// ---------- satellites over the Earth's limb, line art (as before)
+const SATS = [0, 1, 2].map(i => ({a: rnd() * 6.283, w: (0.04 + rnd() * 0.04) * (i % 2 ? -1 : 1), e: 0.18 + i * 0.07, k: 1.08 + i * 0.07}));
+function drawSat(sx, sy, ang, sc) {
+  x.save(); x.translate(sx, sy); x.rotate(ang); x.scale(sc, sc); x.lineWidth = 0.9;
+  x.strokeStyle = 'rgba(255,255,255,.85)'; x.fillStyle = '#0d0d0d';
+  for (const ox of [-16, 7]) { x.fillRect(ox, -3, 9, 6); x.strokeRect(ox, -3, 9, 6); x.beginPath(); x.moveTo(ox + 3, -3); x.lineTo(ox + 3, 3); x.moveTo(ox + 6, -3); x.lineTo(ox + 6, 3); x.stroke(); }
+  x.beginPath(); x.moveTo(-7, 0); x.lineTo(-5, 0); x.moveTo(5, 0); x.lineTo(7, 0); x.stroke();
+  x.fillRect(-5, -4, 10, 8); x.strokeRect(-5, -4, 10, 8);
+  x.fillStyle = rgba(BLUE, 1); x.beginPath(); x.arc(0, 5.6, 1.4, 0, 6.283); x.fill();
+  x.restore();
+}
+
+// ---------- the bright star on top of the Earth (as in the reference)
+function flare(fx0, fy0, T, near) {
+  const p = 1 + 0.06 * Math.sin(T * 1.3) + 0.25 * near;
+  let g = x.createRadialGradient(fx0, fy0, 0, fx0, fy0, 170 * p);
+  g.addColorStop(0, 'rgba(150,210,255,0.5)'); g.addColorStop(0.25, 'rgba(60,140,240,0.18)'); g.addColorStop(1, 'rgba(20,60,140,0)');
+  x.fillStyle = g; x.beginPath(); x.arc(fx0, fy0, 170 * p, 0, 6.283); x.fill();
+  const ray = (ang, len, wid, a) => { x.save(); x.translate(fx0, fy0); x.rotate(ang);
+    const g2 = x.createLinearGradient(-len, 0, len, 0);
+    g2.addColorStop(0, 'rgba(120,190,255,0)'); g2.addColorStop(0.5, `rgba(230,245,255,${a})`); g2.addColorStop(1, 'rgba(120,190,255,0)');
+    x.fillStyle = g2; x.beginPath(); x.ellipse(0, 0, len, wid, 0, 0, 6.283); x.fill(); x.restore(); };
+  ray(0, 210 * p, 2.0, 0.8); ray(Math.PI / 2, 70 * p, 1.6, 0.9); ray(Math.PI / 4, 26 * p, 0.9, 0.5); ray(-Math.PI / 4, 26 * p, 0.9, 0.5);
+  g = x.createRadialGradient(fx0, fy0, 0, fx0, fy0, 16 * p); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.4, 'rgba(200,235,255,.8)'); g.addColorStop(1, 'rgba(120,190,255,0)');
+  x.fillStyle = g; x.beginPath(); x.arc(fx0, fy0, 16 * p, 0, 6.283); x.fill();
+}
+
+
+// ---------- planets: small, painted as lit spheres (Saturn, Jupiter, Mars, Venus), redrawn only on resize
+const PLANETS = [   // where (fraction of the window), size (px), how far away (parallax)
+  {kind: 'saturn', fx: 0.885, fy: 0.16, r: 21, depth: 0.5, tilt: -0.42},
+  {kind: 'jupiter', fx: 0.835, fy: 0.405, r: 25, depth: 0.7, tilt: 0.05},
+  {kind: 'mars', fx: 0.705, fy: 0.055, r: 8.5, depth: 0.35, tilt: 0.3},
+  {kind: 'venus', fx: 0.962, fy: 0.075, r: 8.5, depth: 0.25, tilt: 0}];
+const nz3 = (() => {                                       // smooth 3D value noise and fBm, no seams on a sphere
+  const P = new Uint8Array(512); for (let i = 0; i < 256; i++) P[i] = i;
+  let sd = 11; const rr = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
+  for (let i = 255; i > 0; i--) { const j = (rr() * (i + 1)) | 0, t = P[i]; P[i] = P[j]; P[j] = t; }
+  for (let i = 0; i < 256; i++) P[i + 256] = P[i];
+  const V = new Float32Array(256).map(() => rr());
+  const h = (x, y, z) => V[P[P[P[x & 255] + (y & 255)] + (z & 255)]], sm = t => t * t * (3 - 2 * t), lerp = (a, b, t) => a + (b - a) * t;
+  const n = (x, y, z) => { const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z), u = sm(x - xi), v = sm(y - yi), w = sm(z - zi);
+    return lerp(lerp(lerp(h(xi, yi, zi), h(xi + 1, yi, zi), u), lerp(h(xi, yi + 1, zi), h(xi + 1, yi + 1, zi), u), v),
+                lerp(lerp(h(xi, yi, zi + 1), h(xi + 1, yi, zi + 1), u), lerp(h(xi, yi + 1, zi + 1), h(xi + 1, yi + 1, zi + 1), u), v), w); };
+  return (x, y, z, oct = 4) => { let a = 0.5, f = 1, sum = 0, nrm = 0; for (let o = 0; o < oct; o++) { sum += a * n(x * f, y * f, z * f); nrm += a; a *= 0.5; f *= 2.03; } return sum / nrm; };
+})();
+const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const sstep = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+function albedo(kind, p, lat) {                            // surface colour at unit point p (planet frame), lat = -1..1
+  if (kind === 'jupiter') {
+    const v = lat + 0.035 * (nz3(p[0] * 3, p[1] * 3, p[2] * 3) - 0.5) + 0.012 * (nz3(p[0] * 14, p[1] * 40, p[2] * 14) - 0.5);
+    const belt = 0.5 + 0.5 * Math.sin(v * 17.5 + 0.9), fine = 0.5 + 0.5 * Math.sin(v * 61 + 2.0);
+    let c = mix3([0.93, 0.88, 0.78], [0.66, 0.47, 0.33], belt ** 1.6);
+    c = mix3(c, [0.82, 0.66, 0.5], 0.18 * fine);
+    if (Math.abs(lat) > 0.72) c = mix3(c, [0.56, 0.54, 0.52], sstep(0.72, 0.95, Math.abs(lat)));
+    const sx = (p[0] + 0.32) / 0.15, sy = (lat + 0.37) / 0.075, sp = sx * sx + sy * sy;     // the Great Red Spot
+    if (sp < 1) c = mix3(c, [0.78, 0.44, 0.31], (1 - sp) ** 0.6 * 0.9);
+    return c;
+  }
+  if (kind === 'saturn') {
+    const v = lat + 0.02 * (nz3(p[0] * 3, p[1] * 3, p[2] * 3) - 0.5);
+    const b = 0.5 + 0.5 * Math.sin(v * 13 + 0.4), f = 0.5 + 0.5 * Math.sin(v * 47);
+    let c = mix3([0.93, 0.86, 0.68], [0.80, 0.69, 0.50], b ** 2);
+    c = mix3(c, [0.86, 0.77, 0.58], 0.15 * f);
+    if (lat < -0.7) c = mix3(c, [0.62, 0.66, 0.66], sstep(0.7, 0.98, -lat));
+    return c;
+  }
+  if (kind === 'mars') {
+    const n = nz3(p[0] * 2.6 + 5, p[1] * 2.6, p[2] * 2.6, 5), d = nz3(p[0] * 9, p[1] * 9 + 3, p[2] * 9, 3);
+    let c = mix3([0.80, 0.45, 0.27], [0.46, 0.27, 0.19], sstep(0.48, 0.62, n));
+    c = mix3(c, [0.88, 0.62, 0.44], 0.25 * sstep(0.55, 0.75, d));
+    if (Math.abs(lat) > 0.86 + 0.05 * (d - 0.5)) c = [0.95, 0.94, 0.92];                     // polar cap
+    return c;
+  }
+  const n = nz3(p[0] * 2.2, p[1] * 7, p[2] * 2.2, 4);         // venus: pale, thick cloud
+  return mix3([0.97, 0.91, 0.76], [0.86, 0.77, 0.58], sstep(0.35, 0.75, n) * 0.6);
+}
+const RINGS = [[1.24, 1.52, 0.16], [1.52, 1.95, 0.88], [1.95, 2.02, 0.07], [2.02, 2.27, 0.62]];   // C, B, Cassini gap, A
+function ringAlpha(rho) { let a = 0; for (const [r0, r1, al] of RINGS) a += al * sstep(r0 - 0.015, r0 + 0.015, rho) * (1 - sstep(r1 - 0.015, r1 + 0.015, rho));
+  return a * (0.9 + 0.1 * Math.sin(rho * 16)); }
+function paintPlanet(pl, Lsc) {                            // Lsc: light direction on screen (x right, y down, z to the viewer)
+  const SS = 3, ext = pl.kind === 'saturn' ? 2.35 : 1.0, Rp = pl.r * dpr * SS, half = Math.ceil(Rp * ext) + 2, S2 = half * 2;   // painted 3x larger, drawn smaller: smooth edges
+  const c = document.createElement('canvas'); c.width = c.height = S2; const ctx = c.getContext('2d'), img = ctx.createImageData(S2, S2), D = img.data;
+  const ct = Math.cos(pl.tilt), st = Math.sin(pl.tilt), sinB = 0.36, cosB = Math.sqrt(1 - sinB * sinB);
+  const L = [Lsc[0] * ct + Lsc[1] * st, -Lsc[0] * st + Lsc[1] * ct, Lsc[2]];    // light in the planet's own (untilted) frame
+  for (let j = 0; j < S2; j++) for (let i = 0; i < S2; i++) {
+    const sx = (i + 0.5 - half) / Rp, sy = (j + 0.5 - half) / Rp;
+    const u = sx * ct + sy * st, w = -sx * st + sy * ct;                     // undo the tilt: u along the equator, w toward the south pole
+    const rr = u * u + w * w; let col = null, a = 0;
+    if (rr <= 1) {                                                             // the planet: lit sphere with limb darkening
+      const z = Math.sqrt(1 - rr), lat = -w, pnt = [u, -w, z];
+      const alb = albedo(pl.kind, [u, w, z], lat);
+      const ndl = u * L[0] + w * L[1] + z * L[2], lit = sstep(-0.1, 0.35, ndl) * (0.25 + 0.75 * Math.max(0, ndl));
+      const limb = pl.kind === 'mars' ? 0.55 + 0.45 * z ** 0.4 : 0.38 + 0.62 * z ** 0.55;
+      let k = 0.035 + 1.05 * lit * limb;
+      if (pl.kind === 'saturn') {                                              // the rings' shadow across the planet
+        const t = -(w * cosB - z * sinB) / (L[1] * cosB - L[2] * sinB || 1e-6); // step along the light to the ring plane
+        if (t > 0) { const qu = u + L[0] * t, qw = w + L[1] * t, qz = z + L[2] * t, rho = Math.hypot(qu, qw * sinB + qz * cosB);
+          k *= 1 - 0.75 * ringAlpha(rho); }
+      }
+      col = [alb[0] * k, alb[1] * k, alb[2] * k]; a = 1; void pnt;
+      if (pl.kind === 'venus') { const rim = (1 - z) ** 3; col = mix3(col, [1, 0.96, 0.85], rim * 0.35 * Math.max(0.2, lit)); }
+      if (pl.kind === 'mars') { const rim = (1 - z) ** 4; col = mix3(col, [0.95, 0.6, 0.45], rim * 0.4 * Math.max(0, ndl + 0.2)); }
+      const edge = clamp((1 - Math.sqrt(rr)) * Rp * 1.2, 0, 1); a = edge;
+    }
+    if (pl.kind === 'saturn') {                                                // rings: in front of the planet when below its centre
+      const rhoR = Math.hypot(u, w / sinB), ra = ringAlpha(rhoR);
+      if (ra > 0 && (rr > 1 || w > 0)) {
+        const zr = (w / sinB) * cosB, P3 = [u, w, zr], pl3 = P3[0] * L[0] + P3[1] * L[1] + P3[2] * L[2];
+        const d2 = (P3[0] - pl3 * L[0]) ** 2 + (P3[1] - pl3 * L[1]) ** 2 + (P3[2] - pl3 * L[2]) ** 2;
+        const shade = pl3 < 0 && d2 < 1 ? 0.12 : 1;                           // the planet's shadow on the rings
+        const rc = mix3([0.88, 0.81, 0.66], [0.74, 0.66, 0.53], sstep(1.5, 2.25, rhoR));
+        const rk = 0.08 + 0.92 * shade * (0.55 + 0.45 * Math.abs(L[2] * cosB + L[1] * sinB));
+        const rcol = [rc[0] * rk, rc[1] * rk, rc[2] * rk], ral = ra * 0.92;
+        if (col) { col = mix3(col, rcol, ral); } else { col = rcol; a = ral; }
+      }
+    }
+    if (!col) continue;
+    const o = (j * S2 + i) * 4; D[o] = clamp(col[0] ** (1 / 2.2), 0, 1) * 255; D[o + 1] = clamp(col[1] ** (1 / 2.2), 0, 1) * 255;
+    D[o + 2] = clamp(col[2] ** (1 / 2.2), 0, 1) * 255; D[o + 3] = a * 255;
+  }
+  ctx.putImageData(img, 0, 0); pl.img = c; pl.half = half / dpr / SS;
+}
+function buildPlanets() {
+  const E = earth(0, 0), fx = E.cx, fy = E.cy - E.R;           // sunlight comes from the sunrise on the Earth's limb
+  const k = clamp(Math.sqrt((W * H) / (1440 * 900)), 0.7, 1.4);
+  for (const pl of PLANETS) { const r0 = pl.r; pl.r = r0 * k;
+    const dx = fx - pl.fx * W, dy = fy - pl.fy * H, d = Math.hypot(dx, dy) || 1, L = [dx / d * 0.78, dy / d * 0.78, 0.62];
+    paintPlanet(pl, L); pl.r = r0; }
+}
+function drawPlanets(ox, oy) {
+  for (const pl of PLANETS) { if (!pl.img) continue;
+    const X = pl.fx * W - ox * 40 * pl.depth, Y = pl.fy * H - oy * 26 * pl.depth, h = pl.half;
+    if (pl.kind === 'venus') { const g = x.createRadialGradient(X, Y, h * 0.8, X, Y, h * 2.6);
+      g.addColorStop(0, 'rgba(255,240,205,0.22)'); g.addColorStop(1, 'rgba(255,240,205,0)'); x.fillStyle = g; x.beginPath(); x.arc(X, Y, h * 2.6, 0, 6.283); x.fill(); }
+    x.drawImage(pl.img, X - h, Y - h, h * 2, h * 2);
+  }
+}
+
+const METEORS = []; let nextMeteor = 0.8;                     // shooting stars
+
+let last = performance.now(), T = 0;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; T += dt;
+  const k = 1 - Math.exp(-dt * 4);                           // smooth, quick-settling follow
+  mx += (tx - mx) * k; my += (ty - my) * k; gx += (px - gx) * k; gy += (py - gy) * k;
+  const ox = mx - 0.5, oy = my - 0.5;
+  if (now - lastMove > 120) { pvx *= 0.85; pvy *= 0.85; }
+  const E = earth(ox, oy);
+
+  // background: black, faint deep-blue haze shifted by the mouse, soft blue light under the pointer
+  bx.fillStyle = '#000'; bx.fillRect(0, 0, W, H);
+  let g = bx.createRadialGradient(W * 0.62 - ox * 80, H * 0.28 - oy * 60, 0, W * 0.62 - ox * 80, H * 0.28 - oy * 60, Math.max(W, H) * 0.6);
+  g.addColorStop(0, 'rgba(0,9,68,0.55)'); g.addColorStop(0.5, 'rgba(0,9,68,0.18)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  bx.fillStyle = g; bx.fillRect(0, 0, W, H);
+  if (seen && !still) {
+    g = bx.createRadialGradient(gx, gy, 0, gx, gy, 260); g.addColorStop(0, rgba(BLUE, 0.10)); g.addColorStop(1, rgba(BLUE, 0));
+    bx.fillStyle = g; bx.fillRect(gx - 260, gy - 260, 520, 520);
+  }
+
+  // stars: positions, parallax by depth, and the pointer moving through them like water
+  const RM = 90, RM2 = RM * RM, K = 6.0, damp = Math.exp(-dt * 3.6), DRAG = 0.8, OMAX = 55;
+  const PUSH = 120 + 1500 * Math.min(1, Math.hypot(pvx, pvy) / 700);    // a resting pointer only parts them a little
+  for (const rp of RIPPLES) rp.t += dt;
+  while (RIPPLES.length && RIPPLES[0].t > RL) RIPPLES.shift();
+  for (let i = 0; i < N; i++) {
+    const kind = KIND[i], d = DEPTH[i];
+    let hx, hy, vis = 1;
+    if (kind === 0 || kind === 2) {                          // in the dome over the Earth
+      hx = E.cx - ox * 18 * d + E.R * SA[i]; hy = E.cy - oy * 12 * d - E.R * CA[i];
+      if (hx < -30 || hx > W + 30 || hy < -30 || hy > H + 30) { VIS[i] = 0; continue; }
+      vis = VISD[i];                                         // brightest just over the limb
+    } else {                                                 // far stars all over the sky
+      hx = SX[i] * W - ox * (10 + d * 60); hy = SY[i] * H - oy * (6 + d * 40);
+      const dx = hx - E.cx, dy = hy - E.cy; if (dx * dx + dy * dy < E.R * E.R) { VIS[i] = 0; continue; }   // behind the Earth
+    }
+    let o1 = OX[i], o2 = OY[i], v1 = VX[i], v2 = VY[i];
+    if (inside || RIPPLES.length || o1 !== 0 || o2 !== 0 || v1 !== 0 || v2 !== 0) {
+      if (inside) { const ddx = hx + o1 - px, ddy = hy + o2 - py, d2 = ddx * ddx + ddy * ddy;
+        if (d2 < RM2) { const dd = Math.sqrt(d2) + 0.001, f = (1 - dd / RM) ** 2 * MOB[i];   // each star its own weight: soft, uneven gap
+          v1 += (ddx / dd * PUSH * f + pvx * DRAG * f) * dt; v2 += (ddy / dd * PUSH * f + pvy * DRAG * f) * dt; } }
+      for (const rp of RIPPLES) { const ddx = hx + o1 - rp.x, ddy = hy + o2 - rp.y, dd = Math.sqrt(ddx * ddx + ddy * ddy) + 0.001;
+        const q = Math.abs(dd - rp.t * RV); if (q < 95) { const a = (1 - q / 95) * (1 - rp.t / RL) * 1470 * dt; v1 += ddx / dd * a; v2 += ddy / dd * a; } }
+      v1 = (v1 - K * o1 * dt) * damp; v2 = (v2 - K * o2 * dt) * damp; o1 += v1 * dt; o2 += v2 * dt;
+      const om = Math.hypot(o1, o2), lim = OMAX * MOB[i]; if (om > lim) { o1 *= lim / om; o2 *= lim / om; v1 *= 0.5; v2 *= 0.5; }
+      if (Math.abs(o1) + Math.abs(o2) + Math.abs(v1) + Math.abs(v2) < 0.02) o1 = o2 = v1 = v2 = 0;
+      OX[i] = o1; OY[i] = o2; VX[i] = v1; VY[i] = v2;
+    }
+    POS[i * 2] = hx + o1; POS[i * 2 + 1] = hy + o2; VIS[i] = vis;
+  }
+  if (gl) {
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.uniform2f(loc.uRes, W, H); gl.uniform1f(loc.uTime, still ? 0 : T); gl.uniform1f(loc.uDpr, dpr);
+    const bind = (b, l, n, data) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); if (data) gl.bufferSubData(gl.ARRAY_BUFFER, 0, data);
+      gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, 0, 0); };
+    bind(bufP, loc.aP, 2, POS); bind(bufV, loc.aV, 1, VIS); bind(bufS, loc.aS, 1); bind(bufC, loc.aC, 3); bind(bufT, loc.aT, 3);
+    gl.drawArrays(gl.POINTS, 0, N);
+  }
+
+  x.clearRect(0, 0, W, H);
+  if (!gl) {                                                 // no WebGL: plain dots
+    for (let i = 0; i < N; i++) { if (!VIS[i]) continue;
+      x.fillStyle = `rgba(${COL[i * 3] * 255 | 0},${COL[i * 3 + 1] * 255 | 0},${COL[i * 3 + 2] * 255 | 0},${TW[i * 3 + 2] * VIS[i]})`;
+      x.fillRect(POS[i * 2], POS[i * 2 + 1], SZ[i] * 0.5, SZ[i] * 0.5); }
+  }
+  for (const rp of RIPPLES) {                               // two bright rings and a flash where the click was
+    const f = 1 - rp.t / RL;
+    for (const [lag, al, lw] of [[0, 0.385, 1.3]]) {           // one ring, 70 % of the earlier strength const r = (rp.t - lag) * RV; if (r <= 0) continue;
+      const g2 = x.createRadialGradient(rp.x, rp.y, Math.max(0, r - 26), rp.x, rp.y, r + 6);
+      g2.addColorStop(0, 'rgba(120,190,255,0)'); g2.addColorStop(0.8, `rgba(120,190,255,${0.11 * al * f})`); g2.addColorStop(1, 'rgba(120,190,255,0)');
+      x.fillStyle = g2; x.beginPath(); x.arc(rp.x, rp.y, r + 6, 0, 6.2832); x.fill();
+      x.strokeStyle = `rgba(170,220,255,${al * f})`; x.lineWidth = lw; x.beginPath(); x.arc(rp.x, rp.y, r, 0, 6.2832); x.stroke(); }
+    if (rp.t < 0.35) { const k3 = 1 - rp.t / 0.35, g3 = x.createRadialGradient(rp.x, rp.y, 0, rp.x, rp.y, 46);
+      g3.addColorStop(0, `rgba(220,240,255,${0.385 * k3})`); g3.addColorStop(1, 'rgba(120,190,255,0)'); x.fillStyle = g3; x.beginPath(); x.arc(rp.x, rp.y, 46, 0, 6.2832); x.fill(); }
+  }
+
+  if (!still) {
+    nextMeteor -= dt; if (nextMeteor <= 0 && METEORS.length < 5) { METEORS.push({x: W * (0.15 + rnd() * 0.95), y: H * rnd() * 0.55, t: 0, d: 0.7 + rnd() * 0.6, ang: 2.35 + rnd() * 0.5, len: 90 + rnd() * 170, w: 0.8 + rnd() * 1.0}); nextMeteor = 0.6 + rnd() * 1.6; }
+    for (let i = METEORS.length - 1; i >= 0; i--) {
+      const m = METEORS[i]; m.t += dt; const p = easeOut(m.t / m.d), fade = 1 - m.t / m.d;
+      if (fade <= 0) { METEORS.splice(i, 1); continue; }
+      const hx = m.x + Math.cos(m.ang) * m.len * 2 * p, hy = m.y + Math.sin(m.ang) * m.len * 2 * p;
+      g = x.createLinearGradient(hx, hy, hx - Math.cos(m.ang) * m.len, hy - Math.sin(m.ang) * m.len);
+      g.addColorStop(0, `rgba(255,255,255,${0.9 * fade})`); g.addColorStop(1, 'rgba(255,255,255,0)');
+      x.strokeStyle = g; x.lineWidth = m.w; x.beginPath(); x.moveTo(hx, hy); x.lineTo(hx - Math.cos(m.ang) * m.len, hy - Math.sin(m.ang) * m.len); x.stroke();
+      g = x.createRadialGradient(hx, hy, 0, hx, hy, 6); g.addColorStop(0, `rgba(255,255,255,${fade})`); g.addColorStop(0.4, rgba(BLUE, 0.35 * fade)); g.addColorStop(1, rgba(BLUE, 0));
+      x.fillStyle = g; x.beginPath(); x.arc(hx, hy, 6, 0, 6.283); x.fill();
+    }
+  }
+
+  drawPlanets(ox, oy);
+
+  // the bright star on top of the Earth, drawn before the Earth so the Earth covers its lower half
+  const R = E.R, cx = E.cx, cy = E.cy, fy0 = cy - R - 1;
+  if (fy0 > -40 && fy0 < H) flare(cx, fy0, T, seen ? Math.max(0, 1 - Math.hypot(px - cx, py - fy0) / 260) : 0);
+
+  // the Earth's limb: black disc, thin white rim, blue atmosphere glow (as before)
+  g = x.createRadialGradient(cx, cy, R * 0.985, cx, cy, R * 1.05);
+  g.addColorStop(0, rgba(BLUE, 0.0)); g.addColorStop(0.3, rgba(BLUE, 0.28)); g.addColorStop(1, rgba(BLUE, 0));
+  x.fillStyle = g; x.beginPath(); x.arc(cx, cy, R * 1.05, 0, 6.283); x.fill();
+  g = x.createRadialGradient(cx - R * 0.2, cy - R * 0.95, R * 0.05, cx, cy, R);
+  g.addColorStop(0, '#181818'); g.addColorStop(0.35, '#0a0a0a'); g.addColorStop(1, '#000');
+  x.fillStyle = g; x.beginPath(); x.arc(cx, cy, R, 0, 6.283); x.fill();
+  x.strokeStyle = 'rgba(255,255,255,0.55)'; x.lineWidth = 1; x.beginPath(); x.arc(cx, cy, R, 0, 6.283); x.stroke();
+
+  for (const s of SATS) {
+    if (!still) s.a += s.w * dt;
+    const rx = R * s.k, ry = R * s.k * s.e, ca = Math.cos(s.a), sa = Math.sin(s.a);
+    const sx = cx + rx * ca, sy = cy - R * 0.62 + ry * sa - R * 0.32 * (s.k - 1);
+    if (sa < 0 && sy > 0 && sy < H && sx > -40 && sx < W + 40) drawSat(sx, sy, -0.3 + ca * 0.4, 0.85 + 0.4 * (s.k - 1));
+  }
+  if (!still) {                                              // rockets: ease out of the launch, then a gentle curve
+    nextRocket -= dt; if (nextRocket <= 0 && ROCKETS.length < 2) { launch(cx, cy, R); nextRocket = 6 + rnd() * 6; }
+    for (let i = ROCKETS.length - 1; i >= 0; i--) {
+      const r = ROCKETS[i]; r.t += dt;
+      const sp = r.v * (0.15 + 0.85 * easeOut(r.t / 3)) * (1 + 0.06 * r.t);
+      r.ang += r.turn * dt; r.x += Math.cos(r.ang) * sp * dt; r.y += Math.sin(r.ang) * sp * dt;
+      r.trail.push([r.x - Math.cos(r.ang) * 14 * r.s, r.y - Math.sin(r.ang) * 14 * r.s]); if (r.trail.length > 90) r.trail.shift();
+      drawRocket(r);
+      if (r.x < -150 || r.x > W + 150 || r.y < -150 || r.y > H + 150) ROCKETS.splice(i, 1);
+    }
+  }
+  requestAnimationFrame(frame);
+}
+size(); addEventListener('resize', size);
+requestAnimationFrame(frame);
+})();
+</script>
+</body></html>

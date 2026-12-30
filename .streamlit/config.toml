@@ -1,0 +1,29 @@
+[client]
+toolbarMode = "minimal"      # hide Streamlit's "Deploy" button
+
+[server]
+maxUploadSize = 4000           # MB: allow large DEMs and images (paths are faster for huge files)
+disconnectedSessionTTL = 86400   # keep your page (uploads, results) for 24 h if the connection drops
+websocketPingInterval = 30       # keep the connection alive while the tab is idle
+
+[browser]
+gatherUsageStats = false
+
+[theme]                          # dark "glacial" look, same as the Lake 3D viewer
+base = "dark"
+primaryColor = "#46d9e6"
+backgroundColor = "#080b0d"
+secondaryBackgroundColor = "#141b20"
+textColor = "#eef3f4"
+linkColor = "#6fe6f0"
+borderColor = "#26323a"
+font = "Manrope:https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap, sans-serif"
+codeFont = "JetBrains Mono:https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap, monospace"
+baseRadius = "10px"
+buttonRadius = "9px"
+showWidgetBorder = true
+chartCategoricalColors = ["#46d9e6", "#ff9a4a", "#8fd16a", "#b98cff", "#ffd166", "#ff6b81", "#5aa9ff"]
+
+[theme.sidebar]
+backgroundColor = "#0c1114"
+secondaryBackgroundColor = "#161e23"

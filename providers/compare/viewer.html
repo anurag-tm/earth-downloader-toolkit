@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>All portals – layers</title>
+<style>
+:root{--bg:#070b0e;--panel:#0e151a;--line:rgba(255,255,255,.12);--ink:#e9f1f3;--mut:#9fb0b6;--acc:#46d9e6;--warn:#ffb15c}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+#app{display:grid;grid-template-columns:minmax(0,1fr) clamp(280px,24vw,380px);gap:10px;height:100%;padding:10px}
+#stage{position:relative;background:#030506;border:1px solid var(--line);border-radius:12px;overflow:hidden;display:grid;place-items:center;cursor:pointer;user-select:none}
+#stack{position:relative}
+#stack img{position:absolute;inset:0;width:100%;height:100%;image-rendering:auto;transition:opacity .25s ease}
+#stack svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#tag{position:absolute;left:12px;top:12px;max-width:calc(100% - 24px);background:rgba(4,8,10,.82);border:1px solid var(--line);border-radius:10px;padding:8px 11px;pointer-events:none}
+#tag b{display:block;font-size:14px}#tag span{color:var(--mut);font-size:12px}
+#tag .cl{color:var(--acc);font-weight:600}
+#ctl{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);display:flex;gap:6px;align-items:center;background:rgba(4,8,10,.85);border:1px solid var(--line);border-radius:12px;padding:6px 8px}
+button,select{white-space:nowrap;font:inherit;color:inherit;background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:8px;padding:6px 10px;cursor:pointer}
+button:hover,select:hover{background:rgba(255,255,255,.12)}
+#ctl label{display:flex;gap:6px;align-items:center;color:var(--mut);font-size:12px;white-space:nowrap}#ctl input{width:90px}
+#count{font:500 12px ui-monospace,Menlo,monospace;color:var(--mut);padding:0 4px;min-width:56px;text-align:center}
+#side{display:flex;flex-direction:column;gap:8px;min-height:0}
+#side .top{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#side .top select{flex:1}
+#flt{display:flex;gap:8px;align-items:center;color:var(--mut);font-size:12px}#flt input{flex:1}
+#list{flex:1;overflow:auto;display:flex;flex-direction:column;gap:6px;padding-right:2px}
+.row{display:grid;grid-template-columns:auto 54px minmax(0,1fr);gap:8px;align-items:center;padding:6px;border:1px solid var(--line);border-radius:10px;background:var(--panel);cursor:pointer}
+.row:hover{border-color:rgba(255,255,255,.25)}.row.cur{border-color:var(--acc);box-shadow:inset 3px 0 0 var(--acc)}.row.off{opacity:.45}
+.row img{width:54px;height:54px;object-fit:cover;border-radius:6px;background:#000}
+.row b{display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row small{display:block;color:var(--mut);font-size:11.5px}
+.pill{display:inline-block;padding:0 6px;border-radius:999px;font-size:11px;font-weight:600;margin-left:4px}
+.c0{background:#12402a;color:#7dffb4}.c1{background:#3d3410;color:#ffe07a}.c2{background:#4a1d16;color:#ff9a86}.cr{background:#13304a;color:#8ccaff}
+.note{color:var(--mut);font-size:11.5px}
+@media(max-width:820px){#app{grid-template-columns:1fr;grid-template-rows:60% 40%}}
+</style></head>
+<body>
+<div id="app">
+  <div id="stage" title="Click: take the top image away · Right-click: put it back">
+    <div id="stack"></div>
+    <div id="tag"></div>
+    <div id="ctl" onclick="event.stopPropagation()" oncontextmenu="event.stopPropagation()">
+      <button id="back" title="Put the last image back (←)">◀ Back</button>
+      <span id="count"></span>
+      <button id="next" title="Take the top image away (→ or click the picture)">Next ▶</button>
+      <label>Top image <input type="range" id="op" min="0" max="1" step="0.02" value="1"></label>
+      <button id="reset" title="All images back">Reset</button>
+      <button id="dl" title="Save the top image as PNG">PNG</button>
+      <button id="fs" title="Full screen (Esc to leave)">⛶ Full screen</button>
+    </div>
+  </div>
+  <div id="side">
+    <div class="top"><select id="sort" aria-label="Order"><option value="clear">Clearest over the area first</option><option value="new">Newest first</option><option value="portal">By portal</option></select></div>
+    <div id="flt">Hide above <input type="range" id="maxc" min="0" max="100" step="5" value="100"> <b id="maxcV">100%</b> cloud</div>
+    <div id="list"></div>
+    <div class="note" id="foot"></div>
+  </div>
+</div>
+<script>
+(() => {
+const D = window.CMP_DATA || {layers: [], W: 400, H: 300, ring: []};
+const $ = id => document.getElementById(id);
+let order = D.layers.map((_, i) => i), peeled = [], off = new Set();
+const stack = $('stack'), imgs = D.layers.map(l => { const im = new Image(); im.src = l.png; im.alt = l.source + ' ' + l.date; return im; });
+function fit() {
+  const r = $('stage').getBoundingClientRect(), k = Math.min((r.width - 20) / D.W, (r.height - 70) / D.H);
+  stack.style.width = Math.round(D.W * k) + 'px'; stack.style.height = Math.round(D.H * k) + 'px';
+}
+const ring = D.ring && D.ring.length ? `<svg viewBox="0 0 ${D.W} ${D.H}" preserveAspectRatio="none"><polygon points="${D.ring.map(p => p.join(',')).join(' ')}" fill="none" stroke="#46d9e6" stroke-width="${Math.max(1.2, D.W / 300)}" vector-effect="non-scaling-stroke" stroke-dasharray="6 4"/></svg>` : '';
+const cls = l => l.kind === 'radar' ? 'cr' : l.aoi_cloud <= 10 ? 'c0' : l.aoi_cloud <= 40 ? 'c1' : 'c2';
+const cloudTxt = l => l.kind === 'radar' ? 'radar: sees through cloud' : `${l.aoi_cloud}% ${l.kind === 'quicklook' ? 'cloud/snow' : 'cloud'} over your area`;
+const shown = () => order.filter(i => !off.has(i) && !peeled.includes(i) && (D.layers[i].kind === 'radar' || D.layers[i].aoi_cloud <= +$('maxc').value));
+function draw() {
+  const vis = shown(), top = vis[0];
+  stack.innerHTML = '';
+  vis.slice().reverse().forEach(i => { const im = imgs[i]; im.style.opacity = i === top ? $('op').value : 1; stack.appendChild(im); });
+  stack.insertAdjacentHTML('beforeend', ring);
+  const L = D.layers[top];
+  $('tag').innerHTML = L ? `<b>${L.source} · ${L.date}</b><span>${L.portal} · <span class="cl">${cloudTxt(L)}</span>${L.scene_cloud != null ? ` · scene ${L.scene_cloud}%` : ''}${L.kind === 'quicklook' ? ' · quick-look, approximate position' : ''}</span>`
+    : '<b>No image left</b><span>Press Back or Reset.</span>';
+  $('count').textContent = `${vis.length ? 1 : 0} of ${vis.length}`;
+  $('list').innerHTML = '';
+  order.forEach(i => { const l = D.layers[i], r = document.createElement('div');
+    const hidden = off.has(i) || (l.kind !== 'radar' && l.aoi_cloud > +$('maxc').value);
+    r.className = 'row' + (i === top ? ' cur' : '') + (hidden || peeled.includes(i) ? ' off' : '');
+    r.innerHTML = `<input type="checkbox" ${off.has(i) ? '' : 'checked'} title="Use this image"><img src="${l.png}" alt=""><div><b>${l.date} · ${l.source}</b><small>${l.portal}<span class="pill ${cls(l)}">${l.kind === 'radar' ? 'radar' : l.aoi_cloud + '%'}</span></small></div>`;
+    r.querySelector('input').onclick = e => { e.stopPropagation(); if (e.target.checked) off.delete(i); else off.add(i); draw(); };
+    r.onclick = () => { peeled = order.slice(0, order.indexOf(i)).filter(j => !off.has(j)); draw(); };   // bring this one to the top
+    $('list').appendChild(r); });
+}
+function sortBy(how) {
+  const L = D.layers, key = {
+    clear: i => [L[i].kind === 'radar' ? 1 : 0, L[i].aoi_cloud, -+L[i].date.replace(/-/g, '')],
+    new: i => [-+L[i].date.replace(/-/g, ''), L[i].aoi_cloud],
+    portal: i => [L[i].portal, -+L[i].date.replace(/-/g, '')]}[how];
+  order.sort((a, b) => { const x = key(a), y = key(b); for (let k = 0; k < x.length; k++) { if (x[k] < y[k]) return -1; if (x[k] > y[k]) return 1; } return 0; });
+  peeled = []; draw();
+}
+const next = () => { const v = shown(); if (v.length) { peeled.push(v[0]); draw(); } };
+const back = () => { if (peeled.length) { peeled.pop(); draw(); } };
+$('stage').onclick = next;
+$('stage').oncontextmenu = e => { e.preventDefault(); back(); };
+$('next').onclick = next; $('back').onclick = back;
+$('reset').onclick = () => { peeled = []; $('op').value = 1; draw(); };
+$('op').oninput = draw;
+$('sort').onchange = e => sortBy(e.target.value);
+$('maxc').oninput = e => { $('maxcV').textContent = e.target.value + '%'; peeled = []; draw(); };
+$('dl').onclick = () => { const t = shown()[0]; if (t == null) return; const a = document.createElement('a'); a.href = D.layers[t].png;
+  a.download = `${D.layers[t].date}_${D.layers[t].source.replace(/[^A-Za-z0-9]+/g, '_')}.png`; a.click(); };
+addEventListener('keydown', e => { if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); next(); } if (e.key === 'ArrowLeft') { e.preventDefault(); back(); } });
+addEventListener('resize', fit);
+$('fs').onclick = async () => { try { if (document.fullscreenElement) await document.exitFullscreen(); else await document.documentElement.requestFullscreen(); }
+  catch (e) { $('fs').textContent = 'Blocked here: save the HTML and open it'; } };
+document.addEventListener('fullscreenchange', () => { $('fs').textContent = document.fullscreenElement ? '⤢ Exit full screen' : '⛶ Full screen'; setTimeout(fit, 50); });
+$('foot').textContent = `${D.layers.length} images on one grid of ${D.W} × ${D.H} cells, ${D.res} m. Dashed line: your area.`;
+fit(); sortBy('clear');
+})();
+</script>
+</body></html>
